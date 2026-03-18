@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AEDD-OL DDoS Defender</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<link rel="stylesheet" href="/static/css/dashboard.css">
+</head>
+<body>
+
+<!-- ATTACK OVERLAY — shown during active attack -->
+<div id="overlay" class="overlay hidden">
+  <div class="overlay-content">
+    <div class="overlay-icon">⚠</div>
+    <div class="overlay-title">ATTACK IN PROGRESS</div>
+    <div class="overlay-rate" id="ov-rate">0 pkt/s</div>
+    <div class="overlay-sub" id="ov-sub">Detecting...</div>
+  </div>
+</div>
+
+<!-- TOP BAR -->
+<header id="header" class="header safe">
+  <div class="header-left">
+    <div class="shield">🛡</div>
+    <div>
+      <div class="brand">AEDD-OL DEFENDER</div>
+      <div class="brand-sub">Real-Time DDoS Detection &amp; Mitigation</div>
+    </div>
+  </div>
+  <div class="header-center">
+    <div class="status-badge" id="status-badge">
+      <span class="status-dot" id="status-dot"></span>
+      <span id="status-text">SYSTEM PROTECTED</span>
+    </div>
+  </div>
+  <div class="header-right">
+    <div class="header-meta">
+      <span id="uptime-val">00:00:00</span>
+      <span class="dot-sep">·</span>
+      <span id="conn-status">Connecting...</span>
+    </div>
+  </div>
+</header>
+
+<!-- ATTACK ALERT BAR (shown during attack) -->
+<div id="alert-bar" class="alert-bar hidden">
+  <span class="alert-icon">🚨</span>
+  <span id="alert-text">SYN FLOOD DETECTED</span>
+  <span id="alert-rate" class="alert-rate">0 pkt/s</span>
+  <span id="alert-ips" class="alert-ips">0 spoofed IPs</span>
+  <span class="alert-spacer"></span>
+  <button class="alert-reset" onclick="resetSystem()">Reset &amp; Unblock All</button>
+</div>
+
+<main>
+
+  <!-- ═══════════════════════════════
+       ROW 1: BIG KPI NUMBERS
+  ═══════════════════════════════ -->
+  <div class="kpi-row">
+
+    <div class="kpi-card" id="kpi-syn">
+      <div class="kpi-icon">📦</div>
+      <div class="kpi-body">
+        <div class="kpi-num" id="kpi-syn-val">0</div>
+        <div class="kpi-label">SYN pkt/s</div>
+        <div class="kpi-sub" id="kpi-syn-sub">No traffic</div>
+      </div>
+    </div>
+
+    <div class="kpi-card" id="kpi-unique">
+      <div class="kpi-icon">🌐</div>
+      <div class="kpi-body">
+        <div class="kpi-num" id="kpi-unique-val">0</div>
+        <div class="kpi-label">Unique Source IPs</div>
+        <div class="kpi-sub">in last 5 seconds</div>
+      </div>
+    </div>
+
+    <div class="kpi-card" id="kpi-blocked">
+      <div class="kpi-icon">🔒</div>
+      <div class="kpi-body">
+        <div class="kpi-num" id="kpi-blocked-val">0</div>
+        <div class="kpi-label">IPs Blocked</div>
+        <div class="kpi-sub" id="kpi-fw-sub">Firewall rules: 0</div>
+      </div>
+    </div>
+
+    <div class="kpi-card" id="kpi-pkts">
+      <div class="kpi-icon">📊</div>
+      <div class="kpi-body">
+        <div class="kpi-num" id="kpi-pkts-val">0</div>
+        <div class="kpi-label">Total Packets</div>
+        <div class="kpi-sub" id="kpi-syn-total">SYN: 0</div>
+      </div>
+    </div>
+
+    <div class="kpi-card" id="kpi-peak">
+      <div class="kpi-icon">📈</div>
+      <div class="kpi-body">
+        <div class="kpi-num" id="kpi-peak-val">0</div>
+        <div class="kpi-label">Peak SYN/s</div>
+        <div class="kpi-sub">session maximum</div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ═══════════════════════════════
+       ROW 2: CHART + THREATS SIDE BY SIDE
+  ═══════════════════════════════ -->
+  <div class="mid-row">
+
+    <!-- Live SYN Rate Chart -->
+    <div class="card chart-card">
+      <div class="card-header">
+        <div class="card-title">Live SYN Flood Rate</div>
+        <div class="card-hint">Aggregate across all source IPs — detects spoofed IP floods</div>
+        <div class="card-badge" id="chart-rate">0/s</div>
+      </div>
+      <div class="chart-wrap">
+        <canvas id="synChart"></canvas>
+      </div>
+      <div class="chart-legend">
+        <span class="leg red">■ SYN pkt/s</span>
+        <span class="leg yellow">■ Unique IPs</span>
+        <span class="leg gray">-- Threshold</span>
+      </div>
+    </div>
+
+    <!-- Active Threats -->
+    <div class="card threats-card">
+      <div class="card-header">
+        <div class="card-title">Active Threats</div>
+        <div class="card-hint">Real-time detected attacks</div>
+        <div id="threat-badge" class="threat-badge hidden">0</div>
+      </div>
+      <div id="threats-list" class="threats-list">
+        <div class="no-threats">
+          <div class="no-threats-icon">✅</div>
+          <div class="no-threats-text">No active threats</div>
+          <div class="no-threats-sub">System is protecting normally</div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ═══════════════════════════════
+       ROW 3: LOG + CONTROLS SIDE BY SIDE
+  ═══════════════════════════════ -->
+  <div class="bot-row">
+
+    <!-- System Event Log -->
+    <div class="card log-card">
+      <div class="card-header">
+        <div class="card-title">System Event Log</div>
+        <div class="card-hint">Real-time detection activity</div>
+        <button class="btn-ghost" onclick="clearLog()">Clear</button>
+      </div>
+      <div id="log-list" class="log-list"></div>
+    </div>
+
+    <!-- Controls -->
+    <div class="card controls-card">
+      <div class="card-header">
+        <div class="card-title">Detection Settings</div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-label">SYN Flood Threshold</div>
+        <div class="ctrl-hint">Total SYN packets/second across ALL source IPs</div>
+        <div class="ctrl-row">
+          <input type="range" id="sl-syn" min="20" max="1000" value="100" oninput="$('v-syn').textContent=this.value">
+          <span class="ctrl-val" id="v-syn">100</span>
+          <span class="ctrl-unit">pkt/s</span>
+        </div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-label">HTTP Flood Threshold</div>
+        <div class="ctrl-hint">Per-IP HTTP requests per second</div>
+        <div class="ctrl-row">
+          <input type="range" id="sl-http" min="5" max="500" value="50" oninput="$('v-http').textContent=this.value">
+          <span class="ctrl-val" id="v-http">50</span>
+          <span class="ctrl-unit">req/s</span>
+        </div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-label">Block After (seconds)</div>
+        <div class="ctrl-hint">How long attack must sustain before firewall block fires</div>
+        <div class="ctrl-row">
+          <input type="range" id="sl-block" min="1" max="30" value="2" oninput="$('v-block').textContent=this.value">
+          <span class="ctrl-val" id="v-block">2</span>
+          <span class="ctrl-unit">sec</span>
+        </div>
+      </div>
+
+      <button class="btn-apply" onclick="applySettings()">Apply Settings</button>
+      <button class="btn-reset" onclick="resetSystem()">Reset All Blocks</button>
+
+      <div class="model-status" id="model-status-box">
+        <div class="model-status-title">Model Status</div>
+        <div id="model-status-items"></div>
+      </div>
+
+    </div>
+
+  </div>
+
+</main>
+
+<script src="/static/js/dashboard.js"></script>
+</body>
+</html>
